@@ -9,8 +9,14 @@ from .utils import *
 from .toolsForTreesAndMSAs import *
 from .asr_torch_perfect import *
 from .paper_figures_export import *
-from .allThingsFelsenstein import *
-from .asr_torch_perfect import *
+
+try:
+    # Exploratory/legacy Felsenstein utilities, superseded by the optimized
+    # PyTorch implementation in `asr_torch_perfect`. Kept for reference but
+    # requires the optional `jax` dependency, so it must not block `import utils`.
+    from .allThingsFelsenstein import *
+except ImportError:
+    pass
 from .convert_potts_params_format import *
 from .export_candidate_fastas import *
 from .export_supp_figures import *

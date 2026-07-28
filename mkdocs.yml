@@ -1,0 +1,37 @@
+site_name: phyloDCA
+site_description: Coevolution-aware ancestral sequence reconstruction (phylogenetic ASR + Direct Coupling Analysis).
+site_url: https://AlyZei.github.io/phyloDCA_public/
+repo_url: https://github.com/AlyZei/phyloDCA_public
+repo_name: AlyZei/phyloDCA_public
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - CLI: cli.md
+  - API Reference: reference.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - toc:
+      permalink: true

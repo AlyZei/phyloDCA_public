@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phylodca"
+version = "0.1.0"
+description = "Coevolution-aware ancestral sequence reconstruction: phylogenetic ASR combined with Direct Coupling Analysis (DCA)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10,<3.13"
+authors = [{ name = "Alya Zeinaty" }]
+keywords = [
+    "ancestral sequence reconstruction",
+    "phylogenetics",
+    "direct coupling analysis",
+    "coevolution",
+    "bioinformatics",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "seaborn",
+    "scikit-learn",
+    "torch",
+    "biopython",
+    "ete3",
+    "tqdm",
+    "adabmDCA",
+]
+
+[project.urls]
+Homepage = "https://github.com/AlyZei/phyloDCA_public"
+Repository = "https://github.com/AlyZei/phyloDCA_public"
+Documentation = "https://AlyZei.github.io/phyloDCA_public"
+
+[project.scripts]
+phylodca = "utils.cli:main"
+
+[project.optional-dependencies]
+# `utils.allThingsFelsenstein` is exploratory legacy code superseded by
+# `utils.asr_torch_perfect`; only needed if you specifically import it.
+legacy-jax = ["jax", "jaxlib"]
+docs = ["mkdocs", "mkdocs-material"]
+dev = ["build", "twine", "pytest"]
+
+[tool.setuptools]
+packages = ["utils"]
