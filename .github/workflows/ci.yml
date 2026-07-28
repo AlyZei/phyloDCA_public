@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch: {}  # manual run from the Actions tab/CLI; you pick the branch each time
 
 jobs:
   build-and-check:
