@@ -1,0 +1,15 @@
+name: CI
+
+# Registration-only on main: GitHub requires a workflow_dispatch trigger to
+# exist on the default branch before it can be manually run against any
+# branch (see cli_test's .github/workflows/ci.yml for the real build/test
+# job that actually executes when dispatched). No automatic push/pull_request
+# trigger here yet, since main doesn't have the packaging files to build.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Dispatch this against a feature branch (e.g. cli_test) to run its real CI job."
