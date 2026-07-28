@@ -561,20 +561,22 @@ def energy_site_gibbs(sequence: torch.Tensor, site: int,
     couplings = couplings.to(device)
     #device = sequence.device
     L = len(sequence)
-    
+
     # Start with field contribution
     ener = -fields[site].clone()  # (q,)
-    
-    # Process all other sites
-    other_sites = torch.arange(L, device=device)
-    other_sites = other_sites[other_sites != site]
-    
-    for j in other_sites:
-        if site < j:
-            ener -= couplings[site, j, :, sequence[j]]
-        else:
-            ener -= couplings[j, site, sequence[j], :]
-    
+
+    # Process all other sites (vectorized: same sum as looping over every
+    # j != site and accumulating couplings[site,j,:,seq[j]] / couplings[j,site,seq[j],:],
+    # just without the per-site Python loop)
+    idx = torch.arange(L, device=device)
+    after = idx[idx > site]
+    before = idx[idx < site]
+
+    if len(after) > 0:
+        ener -= couplings[site, after, :, sequence[after]].sum(dim=0)
+    if len(before) > 0:
+        ener -= couplings[before, site, sequence[before], :].sum(dim=0)
+
     return ener
 
 def mutate_gibbs_steps(sequence: np.array, nb_steps: int, fields_: torch.Tensor, couplings: torch.Tensor, q=21) -> np.array:

@@ -54,9 +54,20 @@ def load_data(msa_file, params_file):
     
     return msa_array, headers, fields, couplings
 
-def run_asr_pipeline(msa_file, tree_file, output_dir):
+def run_asr_pipeline(msa_file, tree_file, output_dir, device=None, batch_size=64):
     """
     Complete ASR workflow in one call.
+
+    Args:
+        msa_file: Path to cleaned MSA (FASTA format)
+        tree_file: Path to phylogenetic tree (Newick format)
+        output_dir: Directory to save posteriors
+        device: 'cuda' or 'cpu' (default: cuda if available, else cpu)
+        batch_size: Number of sites processed per batch (default: 64).
+            Lower this if you hit a CUDA out-of-memory error. If the GPU
+            runs out of memory even at batch_size=1, the pipeline
+            automatically falls back to CPU.
+
     Returns: root_posteriors, sequence_name
     """
     from utils.inferringMu import fit_mu
@@ -105,16 +116,34 @@ def run_asr_pipeline(msa_file, tree_file, output_dir):
     
     # Step 4: Compute root posteriors
     print("\n4. Computing ancestral state posteriors...")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     print(f"   Using device: {device}")
-    
-    root_posteriors = felsenstein_root_posteriors_optimized(
-        tree_torch, leaf_seq_by_name, w, mu,
-        device=device,
-        batch_size=64,
-        use_jit=True
-    )
-    print(f"   ✓ Posteriors computed: shape {root_posteriors.shape}")
+
+    current_batch_size = max(1, batch_size)
+    while True:
+        try:
+            root_posteriors = felsenstein_root_posteriors_optimized(
+                tree_torch, leaf_seq_by_name, w, mu,
+                device=device,
+                batch_size=current_batch_size,
+                use_jit=True
+            )
+            break
+        except RuntimeError as e:
+            if "out of memory" not in str(e).lower():
+                raise
+            if device == "cuda":
+                torch.cuda.empty_cache()
+            if current_batch_size > 1:
+                current_batch_size = max(1, current_batch_size // 2)
+                print(f"   ⚠ GPU out of memory, retrying with batch_size={current_batch_size}...")
+            elif device == "cuda":
+                print(f"   ⚠ GPU out of memory even at batch_size=1, falling back to CPU...")
+                device = "cpu"
+                current_batch_size = max(1, batch_size)
+            else:
+                raise
+    print(f"   ✓ Posteriors computed: shape {root_posteriors.shape} (device={device}, batch_size={current_batch_size})")
     
     # Step 5: Handle any NaN values
     posteriors_np = root_posteriors.cpu().numpy()

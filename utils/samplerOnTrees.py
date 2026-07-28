@@ -1,6 +1,7 @@
 import numpy as np
+import torch
 from ete3 import Tree
-from utils.PottsEnergies import energy_site_MCMC, energy_site_gibbs
+from utils.PottsEnergies import energy_site_MCMC, energy_site_gibbs, ensure_tensor
 from utils.utils import createFolder
 
 def mutate_felsenstein(tt: Tree, mu: float, w: np.array)->None: #Check thisss
@@ -58,21 +59,33 @@ def mutate_metropolis(tt: Tree, mu: float, fields_:dict, couplings:dict, q=21)->
         child.sequence = tt.sequence
         mutate_metropolis(child, mu, fields_, couplings)
 
-def mutate_gibbs(tt: Tree, mu: float, fields_: dict, couplings: dict, q=21)->None:
+def mutate_gibbs(tt: Tree, mu: float, fields_: dict, couplings: dict, q=21, device='cpu')->None:
     """
     Samples sequences on the tree using Gibbs MCMC, going from the root and down. Modifies the tree tt given as input.
+
+    `fields_`/`couplings` are converted to tensors on `device` once (the very first call) and
+    the already-converted tensors are then threaded through the recursion, so the (potentially
+    large) coupling matrix is not re-converted/re-transferred at every single mutation step.
+    `device` defaults to 'cpu': this sampler performs many small, sequential single-site
+    updates, and the GPU transfer/sync overhead of doing that one site at a time outweighs
+    any benefit from GPU compute for such fine-grained work. Pass device='cuda' to override.
     """
+    if not (torch.is_tensor(fields_) and fields_.device == torch.device(device)):
+        fields_ = ensure_tensor(fields_, dtype=torch.float32).to(device)
+    if not (torch.is_tensor(couplings) and couplings.device == torch.device(device)):
+        couplings = ensure_tensor(couplings, dtype=torch.float32).to(device)
+
     L = len(tt.sequence)
     if not tt.is_root():
         seq = np.copy(tt.sequence)
         dist = tt.dist
         #factor_nb_mutations = round(L * mu * dist)+np.random.randint(0,2)
-        p = L * mu * dist-round(L * mu * dist) 
-        factor_nb_mutations = round(L * mu * dist)+(np.random.rand()<p)        
+        p = L * mu * dist-round(L * mu * dist)
+        factor_nb_mutations = round(L * mu * dist)+(np.random.rand()<p)
         for _ in range(factor_nb_mutations):
             ra = int(np.random.randint(L))
             seq_copy = np.copy(seq)
-            ener_ = energy_site_gibbs(seq_copy,ra, couplings, fields_)
+            ener_ = energy_site_gibbs(seq_copy, ra, couplings, fields_, q=q, device=device)
             if hasattr(ener_, "detach"):
                 ener_ = ener_.detach().cpu().numpy()
             else:
@@ -85,7 +98,7 @@ def mutate_gibbs(tt: Tree, mu: float, fields_: dict, couplings: dict, q=21)->Non
 
     for child in tt.children:
         child.sequence = tt.sequence
-        mutate_gibbs(child, mu, fields_, couplings)
+        mutate_gibbs(child, mu, fields_, couplings, q=q, device=device)
 
 def get_gibbs_sampled_MSA_node(path_to_tree: str, #### maybe useless
                                mu: float,
