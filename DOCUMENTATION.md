@@ -185,8 +185,24 @@ DCA-guided MCMC reshuffling of sampled alignments while preserving column compos
 | `ensure_tensor(x, dtype=None)` | Converts inputs to tensors if needed. |
 | `get_deltaE(idx, chain, residue_old, residue_new, params, L, q)` | Efficiently computes energy differences for proposed swaps. |
 | `integer_to_onehot(sequences, q)` | Converts integer-encoded `[N, L]` sequences to one-hot `[N, L, q]`. |
-| `MCMC_columns_pytorch_efficient(MSA, couplings, fields_, T=0.2, scale=1.0, device='cuda', q=21, verbose=False)` | Main column-reshuffling MCMC. Proposes swaps that preserve site composition while favoring low Potts energy. Returns reshuffled MSA. |
+| `MCMC_columns_pytorch_efficient(MSA, couplings, fields_, T=0.2, scale=1.0, device='cuda', q=21, verbose=False, energy_trace_points=0)` | Main column-reshuffling MCMC. Proposes swaps that preserve site composition while favoring low Potts energy. Returns reshuffled MSA; with `energy_trace_points > 0`, returns `(reshuffled_MSA, trace)` where `trace` holds the mean DCA energy at evenly spaced checkpoints. |
+| `check_reshuffling_convergence(MSA, couplings, fields_, T=0.2, scale=1.0, extend=2.0, n_points=50, device=None, q=21, plot=True, ax=None, tail_fraction=0.2, verbose=True)` | Convergence diagnostic for the reshuffling. Runs the chain for `extend × scale`, tracks the mean DCA energy against the number of attempted swaps, marks where a run with `scale` stops, and reports how much the energy still drops near and after that point. Returns a dict with the trace, saturation summaries and the plot axis. |
 | `shuffle_and_save_pytorch_optimized(...)` | Batch helper to reshuffle and save generated MSAs across sequences and `mu` values. |
+
+#### Checking that the reshuffling has converged
+
+The stopping rule (`round(scale * M * sum_i Gamma_i / 2)` MCMC steps, each proposing `M/2` pair swaps at one site) is a heuristic. To check that the mean DCA energy of the reshuffled MSA has saturated before the stop for your own family:
+
+```python
+from utils import create_MSA_profile
+from utils.MCMC_reshuffling_torch_perfect import check_reshuffling_convergence
+
+msa = create_MSA_profile(posteriors, cardinal=1000)
+res = check_reshuffling_convergence(msa, couplings, fields, T=0.2, scale=1.0, extend=2.0)
+res["ax"].figure.savefig("reshuffling_convergence.png")
+```
+
+If the curve is still going down at the dashed line (the printed summary flags this when the energy drop over the last 20% of the budget, or after the stop, is above 5% of the total drop), increase `scale` for the real run. The run is `extend` times longer than a normal reshuffling, so this check takes a few minutes for `M=1000` on a GPU.
 
 ### `utils.ci_and_cd_entropy`
 

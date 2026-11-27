@@ -85,8 +85,9 @@ def MCMC_columns_pytorch_efficient(
     scale=1, 
     device=None,
     q: int = 21,  # Number of amino acid states
-    verbose: bool = True  # Print acceptance statistics
-) -> np.array:
+    verbose: bool = True,  # Print acceptance statistics
+    energy_trace_points: int = 0,
+):
     """
     MCMC algorithm using the efficient get_deltaE function for pairwise swaps.
     
@@ -99,9 +100,17 @@ def MCMC_columns_pytorch_efficient(
         device: PyTorch device
         q: Number of amino acid states
         verbose: Print acceptance rate statistics
+        energy_trace_points: If > 0, record the mean DCA energy of the MSA at
+            this many evenly spaced checkpoints (plus the initial state) and
+            return it alongside the shuffled MSA. Tracing does not change the
+            chain itself; it only adds periodic energy evaluations.
         
     Returns:
-        Shuffled MSA as numpy array
+        Shuffled MSA as numpy array. If ``energy_trace_points > 0``, returns
+        ``(shuffled_MSA, trace)`` where ``trace`` is a dict of numpy arrays:
+        ``steps`` (MCMC steps done), ``attempted_swaps`` (cumulative proposed
+        pair swaps between differing residues), ``accepted_swaps`` and
+        ``mean_energy`` (mean DCA energy per sequence).
     """
     # Determine device
     if device is None:
@@ -145,7 +154,26 @@ def MCMC_columns_pytorch_efficient(
         print(f"Coupling matrix shape: {params['couplings'].shape}")
         print(f"Bias shape: {params['bias'].shape}")
     
+    # Optional energy tracing (full recomputation at checkpoints)
+    trace = None
+    checkpoints = set()
+    if energy_trace_points and energy_trace_points > 0:
+        n_pts = int(min(energy_trace_points, max(nb_steps, 1)))
+        checkpoints = set(np.unique(np.linspace(0, nb_steps, n_pts + 1).round().astype(int)[1:]).tolist())
+        J_flat, h_flat = _flat_energy_params(params["couplings"], params["bias"], L, q)
+        trace = {"steps": [0], "attempted_swaps": [0], "accepted_swaps": [0],
+                 "mean_energy": [_mean_energy_onehot(MSA_onehot, J_flat, h_flat)]}
+
+    def _record(step):
+        trace["steps"].append(step)
+        trace["attempted_swaps"].append(total_proposed_swaps)
+        trace["accepted_swaps"].append(total_accepted_swaps)
+        trace["mean_energy"].append(_mean_energy_onehot(MSA_onehot, J_flat, h_flat))
+
     for k in range(nb_steps):
+        if trace is not None and k in checkpoints:
+            _record(k)
+
         # Pick a random site to swap
         site = np.random.choice(np.arange(L), p=site_probability_array)
         
@@ -231,6 +259,9 @@ def MCMC_columns_pytorch_efficient(
             MSA_onehot[swap_idx1, site, :] = MSA_onehot[swap_idx2, site, :]
             MSA_onehot[swap_idx2, site, :] = temp_onehot
     
+    if trace is not None and trace["steps"][-1] != nb_steps:
+        _record(nb_steps)
+
     # Print final statistics
     if verbose:
         acceptance_rate = (total_accepted_swaps / total_proposed_swaps * 100) if total_proposed_swaps > 0 else 0.0
@@ -239,8 +270,145 @@ def MCMC_columns_pytorch_efficient(
         print(f"  Proposed swaps: {total_proposed_swaps}")
         print(f"  Accepted swaps: {total_accepted_swaps}")
         print(f"  Acceptance rate: {acceptance_rate:.2f}%")
-    
+
+    if trace is not None:
+        return MSA_tensor.cpu().numpy(), {k_: np.asarray(v) for k_, v in trace.items()}
     return MSA_tensor.cpu().numpy()
+
+
+
+def _flat_energy_params(couplings: torch.Tensor, bias: torch.Tensor, L: int, q: int):
+    """Symmetrized, diagonal-masked couplings flattened to [L*q, L*q] and fields to [L*q].
+
+    Same convention as ``PottsEnergies.energy_of_msa``:
+    E(s) = -sum_i h_i(s_i) - 1/2 sum_{i != j} J_ij(s_i, s_j).
+    """
+    J = 0.5 * (couplings + couplings.permute(1, 0, 3, 2))
+    mask = (1 - torch.eye(L, device=J.device, dtype=J.dtype))[:, :, None, None]
+    J = (J * mask).permute(0, 2, 1, 3).reshape(L * q, L * q)
+    return J, bias.reshape(L * q)
+
+
+@torch.no_grad()
+def _mean_energy_onehot(onehot: torch.Tensor, J_flat: torch.Tensor, h_flat: torch.Tensor,
+                        batch_size: int = 2048) -> float:
+    """Mean DCA energy of a one-hot MSA [M, L, q]."""
+    M = onehot.shape[0]
+    x_all = onehot.reshape(M, -1)
+    total = 0.0
+    for start in range(0, M, batch_size):
+        x = x_all[start:start + batch_size]
+        e = -(x @ h_flat) - 0.5 * ((x @ J_flat) * x).sum(dim=1)
+        total += e.double().sum().item()
+    return total / M
+
+
+def check_reshuffling_convergence(
+    MSA: np.array,
+    couplings: np.array,
+    fields_: np.array,
+    T: float = 0.2,
+    scale: float = 1.0,
+    extend: float = 2.0,
+    n_points: int = 50,
+    device=None,
+    q: int = 21,
+    plot: bool = True,
+    ax=None,
+    tail_fraction: float = 0.2,
+    verbose: bool = True,
+):
+    """
+    Track the mean DCA energy of the reshuffled MSA as a function of the
+    number of attempted swaps, to check that it saturates before the stopping
+    rule controlled by ``scale`` is reached.
+
+    The chain is run for ``extend * scale`` (i.e. past the budget you intend to
+    use), so you can see whether the energy keeps dropping after the default
+    stop. Because the stopping rule is just a step count, the state at the
+    dashed line has exactly the distribution a run with ``scale`` would return.
+
+    Args:
+        MSA: Sampled MSA [M, L] (e.g. from ``create_MSA_profile``).
+        couplings, fields_: DCA parameters, as for ``MCMC_columns_pytorch_efficient``.
+        T: MCMC temperature (default 0.2).
+        scale: The budget you plan to use for the real run (marked on the plot).
+        extend: Run ``extend`` times longer than ``scale`` (must be >= 1).
+        n_points: Number of energy checkpoints along the run.
+        device, q: As for ``MCMC_columns_pytorch_efficient``.
+        plot: Draw the trace with matplotlib.
+        ax: Optional matplotlib axis to draw into.
+        tail_fraction: Fraction of the run before the ``scale`` stop used for
+            the saturation summary.
+        verbose: Print a short summary.
+
+    Returns:
+        dict with the trace arrays (``steps``, ``attempted_swaps``,
+        ``accepted_swaps``, ``mean_energy``), plus ``stop_step`` (the step at
+        which a run with ``scale`` stops), ``energy_at_stop``,
+        ``tail_relative_change`` (energy decrease over the last
+        ``tail_fraction`` of the budget, relative to the total decrease up to the
+        stop; small values, e.g. < 0.05, indicate saturation),
+        ``post_stop_relative_change`` (further decrease after the stop, same
+        normalization), ``reshuffled_MSA`` (final state of the extended run) and
+        ``ax`` (if plotted).
+    """
+    if extend < 1:
+        raise ValueError("extend must be >= 1 so that the run reaches the scale stopping point")
+
+    reshuffled, trace = MCMC_columns_pytorch_efficient(
+        MSA, couplings, fields_, T=T, scale=scale * extend, device=device, q=q,
+        verbose=False, energy_trace_points=int(round(n_points * extend)),
+    )
+
+    total_entropy = float(np.sum(sample_site_probability(MSA)))
+    stop_step = round(total_entropy * scale * MSA.shape[0] / 2)
+
+    steps = trace["steps"]
+    energy = trace["mean_energy"]
+    stop_idx = int(np.argmin(np.abs(steps - stop_step)))
+    tail_idx = int(np.argmin(np.abs(steps - (1 - tail_fraction) * stop_step)))
+
+    total_drop = energy[0] - energy[stop_idx]
+    denom = abs(total_drop) if total_drop != 0 else np.nan
+    tail_change = (energy[tail_idx] - energy[stop_idx]) / denom
+    post_change = (energy[stop_idx] - energy[-1]) / denom
+
+    result = dict(trace)
+    result.update(
+        stop_step=stop_step,
+        stop_attempted_swaps=int(trace["attempted_swaps"][stop_idx]),
+        energy_at_stop=float(energy[stop_idx]),
+        tail_relative_change=float(tail_change),
+        post_stop_relative_change=float(post_change),
+        reshuffled_MSA=reshuffled,
+    )
+
+    if verbose:
+        print(f"Mean DCA energy: start {energy[0]:.2f}, at scale={scale} stop {energy[stop_idx]:.2f}, "
+              f"after {extend}x budget {energy[-1]:.2f}")
+        print(f"Decrease over last {tail_fraction:.0%} of the scale={scale} budget: "
+              f"{tail_change:.1%} of total decrease")
+        print(f"Further decrease after the stop: {post_change:.1%} of the decrease up to the stop")
+        if tail_change > 0.05 or post_change > 0.05:
+            print("-> Energy has not clearly saturated; consider increasing `scale`.")
+        else:
+            print("-> Energy appears saturated at the chosen `scale`.")
+
+    if plot:
+        import matplotlib.pyplot as plt
+        if ax is None:
+            _, ax = plt.subplots(figsize=(6, 4))
+        ax.plot(trace["attempted_swaps"], energy, marker="o", ms=3, lw=1.5)
+        ax.axvline(result["stop_attempted_swaps"], ls="--", color="gray",
+                   label=f"stop at scale={scale}")
+        ax.set_xlabel("Attempted swaps")
+        ax.set_ylabel("Mean DCA energy of reshuffled MSA")
+        ax.set_title(f"Reshuffling convergence (M={MSA.shape[0]}, T={T})")
+        ax.legend()
+        result["ax"] = ax
+
+    return result
 
 
 def shuffle_and_save_pytorch_optimized(scale: float, T: float, M: int, base_directory: str, consensus_directory:str,
